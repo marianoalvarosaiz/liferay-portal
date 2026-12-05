@@ -186,6 +186,7 @@ import com.liferay.portal.kernel.service.WorkflowInstanceLinkLocalService;
 import com.liferay.portal.kernel.service.persistence.ResourcePermissionPersistence;
 import com.liferay.portal.kernel.systemevent.SystemEvent;
 import com.liferay.portal.kernel.transaction.TransactionCallbackUtil;
+import com.liferay.portal.kernel.transaction.Transactional;
 import com.liferay.portal.kernel.util.ArrayUtil;
 import com.liferay.portal.kernel.util.FriendlyURLNormalizer;
 import com.liferay.portal.kernel.util.GetterUtil;
@@ -789,19 +790,21 @@ public class ObjectDefinitionLocalServiceImpl
 
 		undeployObjectDefinition(objectDefinition);
 
+		_addDeployedObjectDefinition(objectDefinition);
+
 		_inactiveServiceRegistrationsMap.computeIfAbsent(
 			DBPartitionUtil.getPartitionKey(
 				objectDefinition.getObjectDefinitionId()),
 			objectDefinitionId -> InactiveObjectDefinitionDeployerUtil.deploy(
 				_bundleContext, _objectEntryService, _objectFieldLocalService,
 				_objectRelationshipLocalService, objectDefinition));
-
-		_addDeployedObjectDefinition(objectDefinition);
 	}
 
 	@Override
 	public void deployObjectDefinition(ObjectDefinition objectDefinition) {
 		undeployObjectDefinition(objectDefinition);
+
+		_addDeployedObjectDefinition(objectDefinition);
 
 		_deploy(
 			_objectDefinitionDeployer,
@@ -815,32 +818,39 @@ public class ObjectDefinitionLocalServiceImpl
 				_serviceTrackerMap.getService(objectDefinitionDeployer),
 				objectDefinition);
 		}
-
-		_addDeployedObjectDefinition(objectDefinition);
 	}
 
 	@Override
-	public void deployObjectDefinitions(long companyId) {
-		try (SafeCloseable safeCloseable = CompanyThreadLocal.lock(companyId)) {
-			Map<Long, ObjectDefinition> deployedObjectDefinitions =
-				_deployedObjectDefinitionsMap.getOrDefault(
-					companyId, Collections.emptyMap());
+	@Transactional(enabled = false)
+	public void deployObjectDefinitions(long companyId) throws PortalException {
+		synchronized (_deployedObjectDefinitionsMap) {
+			if (!DBPartitionUtil.hasDBPartition(companyId)) {
+				return;
+			}
 
-			for (ObjectDefinition objectDefinition :
-					objectDefinitionLocalService.getObjectDefinitions(
-						companyId, WorkflowConstants.STATUS_APPROVED)) {
+			try (SafeCloseable safeCloseable = CompanyThreadLocal.lock(
+					companyId)) {
 
-				if (deployedObjectDefinitions.containsKey(
-						objectDefinition.getObjectDefinitionId())) {
+				Map<Long, ObjectDefinition> deployedObjectDefinitions =
+					_deployedObjectDefinitionsMap.getOrDefault(
+						companyId, Collections.emptyMap());
 
-					continue;
-				}
+				for (ObjectDefinition objectDefinition :
+						objectDefinitionLocalService.getObjectDefinitions(
+							companyId, WorkflowConstants.STATUS_APPROVED)) {
 
-				if (objectDefinition.isActive()) {
-					deployObjectDefinition(objectDefinition);
-				}
-				else {
-					deployInactiveObjectDefinition(objectDefinition);
+					if (deployedObjectDefinitions.containsKey(
+							objectDefinition.getObjectDefinitionId())) {
+
+						continue;
+					}
+
+					if (objectDefinition.isActive()) {
+						deployObjectDefinition(objectDefinition);
+					}
+					else {
+						deployInactiveObjectDefinition(objectDefinition);
+					}
 				}
 			}
 		}
@@ -1229,6 +1239,7 @@ public class ObjectDefinitionLocalServiceImpl
 	}
 
 	@Override
+	@Transactional(enabled = false)
 	public void undeployObjectDefinitions(long companyId) {
 		try (SafeCloseable safeCloseable =
 				ClusterInvokeThreadLocal.setEnabledWithSafeCloseable(false)) {
@@ -2811,27 +2822,29 @@ public class ObjectDefinitionLocalServiceImpl
 	}
 
 	private void _undeployObjectDefinitions(long companyId) {
-		Map<Long, ObjectDefinition> deployedObjectDefinitions =
-			_deployedObjectDefinitionsMap.remove(companyId);
+		synchronized (_deployedObjectDefinitionsMap) {
+			Map<Long, ObjectDefinition> deployedObjectDefinitions =
+				_deployedObjectDefinitionsMap.remove(companyId);
 
-		if (deployedObjectDefinitions == null) {
-			return;
-		}
-
-		for (ObjectDefinition objectDefinition :
-				deployedObjectDefinitions.values()) {
-
-			if (objectDefinition.isUnmodifiableSystemObject()) {
-				continue;
+			if (deployedObjectDefinitions == null) {
+				return;
 			}
 
-			ObjectDefinitionResourcePermissionUtil.removeResourceActions(
-				objectDefinition, _resourceActions);
+			for (ObjectDefinition objectDefinition :
+					deployedObjectDefinitions.values()) {
 
-			try (SafeCloseable safeCloseable = CompanyThreadLocal.lock(
-					companyId)) {
+				if (objectDefinition.isUnmodifiableSystemObject()) {
+					continue;
+				}
 
-				_undeployServiceRegistrations(objectDefinition);
+				ObjectDefinitionResourcePermissionUtil.removeResourceActions(
+					objectDefinition, _resourceActions);
+
+				try (SafeCloseable safeCloseable = CompanyThreadLocal.lock(
+						companyId)) {
+
+					_undeployServiceRegistrations(objectDefinition);
+				}
 			}
 		}
 	}
