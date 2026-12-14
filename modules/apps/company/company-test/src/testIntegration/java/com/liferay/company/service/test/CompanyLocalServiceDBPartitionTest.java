@@ -25,7 +25,6 @@ import com.liferay.portal.dao.orm.common.SQLTransformer;
 import com.liferay.portal.db.partition.db.DBPartitionDB;
 import com.liferay.portal.db.partition.test.util.BaseDBPartitionTestCase;
 import com.liferay.portal.db.partition.util.DBPartitionUtil;
-import com.liferay.portal.instance.lifecycle.PortalInstanceLifecycleListener;
 import com.liferay.portal.kernel.audit.AuditMessage;
 import com.liferay.portal.kernel.dao.db.DBInspector;
 import com.liferay.portal.kernel.dao.db.DBType;
@@ -40,6 +39,7 @@ import com.liferay.portal.kernel.model.CompanyConstants;
 import com.liferay.portal.kernel.model.Group;
 import com.liferay.portal.kernel.model.GroupConstants;
 import com.liferay.portal.kernel.model.LayoutSet;
+import com.liferay.portal.kernel.model.ModelListener;
 import com.liferay.portal.kernel.model.RememberMeToken;
 import com.liferay.portal.kernel.model.Repository;
 import com.liferay.portal.kernel.model.ResourceAction;
@@ -827,12 +827,10 @@ public class CompanyLocalServiceDBPartitionTest
 
 		try (AutoCloseable autoCloseable =
 				ReflectionTestUtil.setFieldValueWithAutoCloseable(
-					_portalInstanceLifecycleListener,
-					"_classNameColumnNamesMap",
+					_companyModelListener, "_classNameColumnNamesMap",
 					HashMapBuilder.putAll(
 						ReflectionTestUtil.<Map<String, String>>getFieldValue(
-							_portalInstanceLifecycleListener,
-							"_classNameColumnNamesMap")
+							_companyModelListener, "_classNameColumnNamesMap")
 					).put(
 						RandomTestUtil.randomString(),
 						RandomTestUtil.randomString()
@@ -1998,6 +1996,11 @@ public class CompanyLocalServiceDBPartitionTest
 	@Inject
 	private CompanyLocalService _companyLocalService;
 
+	@Inject(
+		filter = "component.name=com.liferay.object.internal.model.listener.CompanyModelListener"
+	)
+	private ModelListener<Company> _companyModelListener;
+
 	@Inject
 	private ConfigurationAdmin _configurationAdmin;
 
@@ -2020,11 +2023,6 @@ public class CompanyLocalServiceDBPartitionTest
 
 	@Inject
 	private Portal _portal;
-
-	@Inject(
-		filter = "component.name=com.liferay.object.internal.instance.lifecycle.CompanyObjectDefinitionPortalInstanceLifecycleListener"
-	)
-	private PortalInstanceLifecycleListener _portalInstanceLifecycleListener;
 
 	@Inject
 	private PortletLocalService _portletLocalService;
