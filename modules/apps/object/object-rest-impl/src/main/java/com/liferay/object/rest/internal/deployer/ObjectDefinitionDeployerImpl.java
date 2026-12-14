@@ -1144,12 +1144,12 @@ public class ObjectDefinitionDeployerImpl implements ObjectDefinitionDeployer {
 		String restContextPath =
 			jaxRsApplicationDescriptor.getRESTContextPath();
 
-		_disposeComponentInstances(restContextPath);
-
 		_undeployScopedServiceRegistrationsMap(
 			objectDefinition.getCompanyId(), restContextPath);
 
 		if (_shouldUnregisterApplication(restContextPath)) {
+			_disposeComponentInstances(restContextPath);
+
 			_unregisterApplication(restContextPath);
 		}
 	}
