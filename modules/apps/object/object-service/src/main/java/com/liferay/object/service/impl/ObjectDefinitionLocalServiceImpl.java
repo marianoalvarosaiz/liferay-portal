@@ -133,6 +133,7 @@ import com.liferay.petra.string.StringBundler;
 import com.liferay.petra.string.StringPool;
 import com.liferay.portal.aop.AopService;
 import com.liferay.portal.db.partition.util.DBPartitionUtil;
+import com.liferay.portal.events.ShutdownHelperUtil;
 import com.liferay.portal.kernel.cluster.ClusterExecutorUtil;
 import com.liferay.portal.kernel.cluster.ClusterRequest;
 import com.liferay.portal.kernel.dao.jdbc.CurrentConnection;
@@ -144,6 +145,7 @@ import com.liferay.portal.kernel.dao.orm.PropertyFactoryUtil;
 import com.liferay.portal.kernel.dao.orm.RestrictionsFactoryUtil;
 import com.liferay.portal.kernel.dao.orm.Session;
 import com.liferay.portal.kernel.dependency.manager.DependencyManagerSyncUtil;
+import com.liferay.portal.kernel.events.LifecycleAction;
 import com.liferay.portal.kernel.exception.PortalException;
 import com.liferay.portal.kernel.feature.flag.FeatureFlagManagerUtil;
 import com.liferay.portal.kernel.language.Language;
@@ -188,6 +190,7 @@ import com.liferay.portal.kernel.transaction.TransactionCallbackUtil;
 import com.liferay.portal.kernel.util.ArrayUtil;
 import com.liferay.portal.kernel.util.FriendlyURLNormalizer;
 import com.liferay.portal.kernel.util.GetterUtil;
+import com.liferay.portal.kernel.util.HashMapDictionaryBuilder;
 import com.liferay.portal.kernel.util.ListUtil;
 import com.liferay.portal.kernel.util.LocaleUtil;
 import com.liferay.portal.kernel.util.MapUtil;
@@ -196,6 +199,8 @@ import com.liferay.portal.kernel.util.MethodKey;
 import com.liferay.portal.kernel.util.OrderByComparator;
 import com.liferay.portal.kernel.util.Portal;
 import com.liferay.portal.kernel.util.PortalRunMode;
+import com.liferay.portal.kernel.util.PropsKeys;
+import com.liferay.portal.kernel.util.PropsValues;
 import com.liferay.portal.kernel.util.StringUtil;
 import com.liferay.portal.kernel.util.TextFormatter;
 import com.liferay.portal.kernel.util.Validator;
@@ -788,6 +793,8 @@ public class ObjectDefinitionLocalServiceImpl
 
 		undeployObjectDefinition(objectDefinition);
 
+		_putDeployedObjectDefinition(objectDefinition);
+
 		_inactiveServiceRegistrationsMap.computeIfAbsent(
 			DBPartitionUtil.getPartitionKey(
 				objectDefinition.getObjectDefinitionId()),
@@ -799,6 +806,8 @@ public class ObjectDefinitionLocalServiceImpl
 	@Override
 	public void deployObjectDefinition(ObjectDefinition objectDefinition) {
 		undeployObjectDefinition(objectDefinition);
+
+		_putDeployedObjectDefinition(objectDefinition);
 
 		_deploy(
 			_objectDefinitionDeployer,
@@ -1138,6 +1147,8 @@ public class ObjectDefinitionLocalServiceImpl
 							objectDefinition -> objectDefinition.isActive())));
 
 				for (ObjectDefinition objectDefinition : objectDefinitions) {
+					_putDeployedObjectDefinition(objectDefinition);
+
 					if (objectDefinition.isActive()) {
 						continue;
 					}
@@ -1160,6 +1171,25 @@ public class ObjectDefinitionLocalServiceImpl
 						(serviceReference, emitter) -> emitter.emit(
 							_bundleContext.getService(serviceReference)),
 						new ObjectDefinitionDeployerServiceTrackerCustomizer());
+
+				if (PropsValues.DATABASE_PARTITION_ENABLED) {
+					_lifecycleActionServiceRegistrations.add(
+						_bundleContext.registerService(
+							LifecycleAction.class,
+							lifecycleEvent -> _deployObjectDefinitions(
+								GetterUtil.getLong(lifecycleEvent.getIds()[0])),
+							HashMapDictionaryBuilder.<String, Object>put(
+								"key", PropsKeys.APPLICATION_STARTUP_EVENTS
+							).build()));
+					_lifecycleActionServiceRegistrations.add(
+						_bundleContext.registerService(
+							LifecycleAction.class,
+							lifecycleEvent -> _undeployObjectDefinitions(
+								GetterUtil.getLong(lifecycleEvent.getIds()[0])),
+							HashMapDictionaryBuilder.<String, Object>put(
+								"key", PropsKeys.APPLICATION_SHUTDOWN_EVENTS
+							).build()));
+				}
 
 				return null;
 			});
@@ -1191,6 +1221,14 @@ public class ObjectDefinitionLocalServiceImpl
 			_unregister(objectDefinition, _inactiveServiceRegistrationsMap);
 
 			_invalidatePortalCache(objectDefinition);
+		}
+
+		Map<Long, ObjectDefinition> deployedObjectDefinitions =
+			_deployedObjectDefinitionsMap.get(objectDefinition.getCompanyId());
+
+		if (deployedObjectDefinitions != null) {
+			deployedObjectDefinitions.remove(
+				objectDefinition.getObjectDefinitionId());
 		}
 	}
 
@@ -1396,6 +1434,12 @@ public class ObjectDefinitionLocalServiceImpl
 	@Override
 	protected void deactivate() {
 		super.deactivate();
+
+		for (ServiceRegistration<?> serviceRegistration :
+				_lifecycleActionServiceRegistrations) {
+
+			serviceRegistration.unregister();
+		}
 
 		if (_serviceTrackerMap != null) {
 			_serviceTrackerMap.close();
@@ -2278,6 +2322,38 @@ public class ObjectDefinitionLocalServiceImpl
 		}
 	}
 
+	private void _deployObjectDefinitions(long companyId) {
+		Map<Long, ObjectDefinition> deployedObjectDefinitions =
+			_deployedObjectDefinitionsMap.getOrDefault(
+				companyId, Collections.emptyMap());
+
+		for (ObjectDefinition objectDefinition :
+				objectDefinitionLocalService.getObjectDefinitions(
+					companyId, WorkflowConstants.STATUS_APPROVED)) {
+
+			if (deployedObjectDefinitions.containsKey(
+					objectDefinition.getObjectDefinitionId())) {
+
+				continue;
+			}
+
+			try {
+				if (objectDefinition.isActive()) {
+					deployObjectDefinition(objectDefinition);
+				}
+				else {
+					deployInactiveObjectDefinition(objectDefinition);
+				}
+			}
+			catch (Exception exception) {
+				_log.error(
+					"Unable to deploy object definition " +
+						objectDefinition.getObjectDefinitionId(),
+					exception);
+			}
+		}
+	}
+
 	private void _dropTable(String dbTableName) {
 		runSQL("DROP_TABLE_IF_EXISTS(" + dbTableName + ")");
 	}
@@ -2647,6 +2723,18 @@ public class ObjectDefinitionLocalServiceImpl
 		return objectDefinition;
 	}
 
+	private void _putDeployedObjectDefinition(
+		ObjectDefinition objectDefinition) {
+
+		Map<Long, ObjectDefinition> deployedObjectDefinitions =
+			_deployedObjectDefinitionsMap.computeIfAbsent(
+				objectDefinition.getCompanyId(),
+				companyId -> new ConcurrentHashMap<>());
+
+		deployedObjectDefinitions.put(
+			objectDefinition.getObjectDefinitionId(), objectDefinition);
+	}
+
 	private void _registerTransactionCallbackForCluster(
 		MethodKey methodKey, ObjectDefinition objectDefinition) {
 
@@ -2743,6 +2831,51 @@ public class ObjectDefinitionLocalServiceImpl
 
 		_registerTransactionCallbackForCluster(
 			_undeployObjectDefinitionMethodKey, objectDefinition);
+	}
+
+	private void _undeployObjectDefinitions(long companyId) {
+		if (ShutdownHelperUtil.isShutdown()) {
+			return;
+		}
+
+		Map<Long, ObjectDefinition> deployedObjectDefinitions =
+			_deployedObjectDefinitionsMap.remove(companyId);
+
+		if (deployedObjectDefinitions == null) {
+			return;
+		}
+
+		try (SafeCloseable safeCloseable = CompanyThreadLocal.lock(companyId)) {
+			for (ObjectDefinition objectDefinition :
+					deployedObjectDefinitions.values()) {
+
+				try {
+					_undeploy(
+						_objectDefinitionDeployer,
+						_objectDefinitionDeployerServiceRegistrationsMap,
+						objectDefinition);
+
+					for (ObjectDefinitionDeployer objectDefinitionDeployer :
+							_serviceTrackerMap.keySet()) {
+
+						_undeploy(
+							objectDefinitionDeployer,
+							_serviceTrackerMap.getService(
+								objectDefinitionDeployer),
+							objectDefinition);
+					}
+
+					_unregister(
+						objectDefinition, _inactiveServiceRegistrationsMap);
+				}
+				catch (Exception exception) {
+					_log.error(
+						"Unable to undeploy object definition " +
+							objectDefinition.getObjectDefinitionId(),
+						exception);
+				}
+			}
+		}
 	}
 
 	private void _unregister(
@@ -4182,6 +4315,9 @@ public class ObjectDefinitionLocalServiceImpl
 	@Reference
 	private CurrentConnection _currentConnection;
 
+	private final Map<Long, Map<Long, ObjectDefinition>>
+		_deployedObjectDefinitionsMap = new ConcurrentHashMap<>();
+
 	@Reference
 	private DepotEntryGroupRelLocalService _depotEntryGroupRelLocalService;
 
@@ -4224,6 +4360,9 @@ public class ObjectDefinitionLocalServiceImpl
 
 	@Reference
 	private LayoutLocalServiceHelper _layoutLocalServiceHelper;
+
+	private final List<ServiceRegistration<?>>
+		_lifecycleActionServiceRegistrations = new ArrayList<>();
 
 	@Reference
 	private ListTypeLocalService _listTypeLocalService;

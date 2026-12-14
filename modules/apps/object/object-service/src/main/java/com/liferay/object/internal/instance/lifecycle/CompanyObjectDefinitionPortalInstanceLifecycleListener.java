@@ -18,7 +18,6 @@ import com.liferay.portal.kernel.model.Company;
 import com.liferay.portal.kernel.security.permission.ResourceActions;
 import com.liferay.portal.kernel.util.PropsValues;
 import com.liferay.portal.kernel.workflow.WorkflowConstants;
-import com.liferay.portal.util.PortalInstances;
 
 import java.util.List;
 
@@ -68,30 +67,6 @@ public class CompanyObjectDefinitionPortalInstanceLifecycleListener
 
 			_objectDefinitionLocalService.undeployObjectDefinition(
 				objectDefinition);
-		}
-	}
-
-	@Override
-	public void portalInstanceRegistered(Company company) throws Exception {
-		if (!PropsValues.DATABASE_PARTITION_ENABLED ||
-			!PortalInstances.isCompanyInCopyProcess(company.getCompanyId())) {
-
-			return;
-		}
-
-		List<ObjectDefinition> objectDefinitions =
-			_objectDefinitionLocalService.getObjectDefinitions(
-				company.getCompanyId(), WorkflowConstants.STATUS_APPROVED);
-
-		for (ObjectDefinition objectDefinition : objectDefinitions) {
-			if (objectDefinition.isActive()) {
-				_objectDefinitionLocalService.deployObjectDefinition(
-					objectDefinition);
-			}
-			else {
-				_objectDefinitionLocalService.deployInactiveObjectDefinition(
-					objectDefinition);
-			}
 		}
 	}
 
